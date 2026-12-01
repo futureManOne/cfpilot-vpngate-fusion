@@ -1,0 +1,20 @@
+# 复制为 wrangler.toml 后修改域名，再执行 `npx wrangler deploy`
+name = "fusion-sub-worker"
+main = "worker.js"
+compatibility_date = "2026-11-23"
+workers_dev = true
+
+[vars]
+# 填入你已部署的 vpngate-sub-worker 地址（可以是自定义域名或 *.workers.dev）
+VPNGATE_BASE_URL = "https://vg.example.com"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+# 可选：绑定你托管在 Cloudflare 的自定义域名（建议保留，国内直连更稳）
+# [[routes]]
+# pattern = "sub.example.com"
+# custom_domain = true
