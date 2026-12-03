@@ -290,6 +290,251 @@ function stripDialerProxyFromBlock(yamlBlock) {
     .trimEnd();
 }
 
+function sanitizeCredential(value, maxLen) {
+  return String(value == null ? '' : value)
+    .replace(/[\x00-\x1f\x7f\s:@]/g, '')
+    .slice(0, maxLen);
+}
+
+function clampPort(raw, min, max, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  const n = Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+/**
+ * Build deterministic AdsPower multi-port mixed (SOCKS5+HTTP) listener & region group plan.
+ */
+export function buildAdsPowerPlan({ cfpilotProxies = [], vgNodes = [], opts = {} } = {}) {
+  const enabled = Boolean(opts?.adspower);
+  const mode = String(opts?.apmode || '').trim().toLowerCase() === 'node' ? 'node' : 'region';
+  const basePort = clampPort(opts?.port, 1024, 64900, 42000);
+  const lan = Boolean(opts?.lan);
+  const listen = lan ? '0.0.0.0' : '127.0.0.1';
+  const cleanUser = sanitizeCredential(opts?.apuser, 40);
+  const cleanPass = sanitizeCredential(opts?.appass, 64);
+  const hasAuth = Boolean(cleanUser && cleanPass);
+  const apuser = hasAuth ? cleanUser : '';
+  const appass = hasAuth ? cleanPass : '';
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      mode,
+      basePort,
+      listen,
+      lan,
+      hasAuth,
+      apuser: '',
+      appass: '',
+      regionGroups: [],
+      listeners: [],
+      entries: [],
+    };
+  }
+
+  const usedNames = new Set(RESERVED_NAMES);
+  for (const proxy of Array.isArray(cfpilotProxies) ? cfpilotProxies : []) {
+    if (!proxy || !proxy.name) continue;
+    if (String(proxy.type || '').toLowerCase() === 'openvpn') continue;
+    if (proxy.yamlBlock !== undefined) {
+      const cleanedBlock = stripDialerProxyFromBlock(proxy.yamlBlock);
+      if (!cleanedBlock) continue;
+    }
+    const cleanName = scrub(proxy.name, 120);
+    if (!cleanName || RESERVED_NAMES.has(cleanName) || usedNames.has(cleanName)) continue;
+    usedNames.add(cleanName);
+  }
+
+  const validItems = [];
+  for (const node of Array.isArray(vgNodes) ? vgNodes : []) {
+    if (!node || node.parsed?.proto !== 'tcp') continue;
+    const rawCc = scrub(node.countryShort || node.cc || '', 8).toUpperCase();
+    const cc = /^[A-Z]{2}$/.test(rawCc) ? rawCc : 'UN';
+    const flag = flagEmoji(cc);
+    const countryCN = COUNTRY_CN[cc] || scrub(node.countryLong, 24) || cc || '未知';
+    const nodeName = formatVgNodeName(node, usedNames);
+    validItems.push({ node, cc, flag, countryCN, nodeName });
+  }
+
+  const entries = [
+    {
+      name: 'adspower-auto',
+      port: basePort,
+      type: 'mixed',
+      cc: 'ALL',
+      flag: '🌐',
+      label: '全球纯净住宅（自动优选）',
+      proxy: GROUP_VG_AUTO,
+      nodeCount: validItems.length,
+    },
+  ];
+
+  const regionGroups = [];
+  const usedListenerNames = new Set(['adspower-auto']);
+
+  if (mode === 'region') {
+    const byCc = new Map();
+    for (const item of validItems) {
+      let bucket = byCc.get(item.cc);
+      if (!bucket) {
+        if (byCc.size >= 30) continue;
+        bucket = {
+          cc: item.cc,
+          flag: item.flag,
+          countryCN: item.countryCN,
+          proxies: [],
+        };
+        byCc.set(item.cc, bucket);
+      }
+      bucket.proxies.push(item.nodeName);
+    }
+
+    let offset = 1;
+    for (const bucket of byCc.values()) {
+      const port = basePort + offset;
+      if (port > 65535) break;
+      offset += 1;
+
+      const baseGName =
+        scrub(`${bucket.flag} ${bucket.countryCN}-动态住宅`, 100) || `🌐 ${bucket.cc}-动态住宅`;
+      let gName = baseGName;
+      let seq = 2;
+      while (usedNames.has(gName) || RESERVED_NAMES.has(gName)) {
+        gName = `${baseGName} #${seq++}`;
+      }
+      usedNames.add(gName);
+
+      regionGroups.push({
+        cc: bucket.cc,
+        flag: bucket.flag,
+        countryCN: bucket.countryCN,
+        name: gName,
+        proxies: bucket.proxies,
+      });
+
+      const baseLName = `adspower-${bucket.cc.toLowerCase()}`;
+      let lName = baseLName;
+      let lSeq = 2;
+      while (usedListenerNames.has(lName)) {
+        lName = `${baseLName}-${lSeq++}`;
+      }
+      usedListenerNames.add(lName);
+
+      entries.push({
+        name: lName,
+        port,
+        type: 'mixed',
+        cc: bucket.cc,
+        flag: bucket.flag,
+        label: `${bucket.countryCN}动态住宅（自动优选）`,
+        proxy: gName,
+        nodeCount: bucket.proxies.length,
+      });
+    }
+  } else {
+    validItems.forEach((item, idx) => {
+      const port = basePort + 1 + idx;
+      if (port > 65535) return;
+
+      const baseLName = `adspower-n${idx + 1}`;
+      let lName = baseLName;
+      let lSeq = 2;
+      while (usedListenerNames.has(lName)) {
+        lName = `${baseLName}-${lSeq++}`;
+      }
+      usedListenerNames.add(lName);
+
+      entries.push({
+        name: lName,
+        port,
+        type: 'mixed',
+        cc: item.cc,
+        flag: item.flag,
+        label: item.nodeName,
+        proxy: item.nodeName,
+        nodeCount: 1,
+      });
+    });
+  }
+
+  const listeners = entries.map((entry) => {
+    const listener = {
+      name: entry.name,
+      type: 'mixed',
+      port: entry.port,
+      listen,
+      udp: true,
+      proxy: entry.proxy,
+    };
+    if (hasAuth) {
+      listener.users = [{ username: apuser, password: appass }];
+    }
+    return listener;
+  });
+
+  return {
+    enabled: true,
+    mode,
+    basePort,
+    listen,
+    lan,
+    hasAuth,
+    apuser,
+    appass,
+    regionGroups,
+    listeners,
+    entries,
+  };
+}
+
+function renderListenersSection(plan) {
+  if (!plan || !plan.enabled || !Array.isArray(plan.listeners) || plan.listeners.length === 0) {
+    return [];
+  }
+  const lines = ['listeners:'];
+  for (const l of plan.listeners) {
+    lines.push(`  - name: ${yamlQuote(scrub(l.name, 64))}`);
+    lines.push(`    type: mixed`);
+    lines.push(`    port: ${l.port}`);
+    lines.push(`    listen: ${yamlQuote(l.listen)}`);
+    lines.push(`    udp: true`);
+    lines.push(`    proxy: ${yamlQuote(scrub(l.proxy, 120))}`);
+    if (plan.hasAuth && Array.isArray(l.users) && l.users.length > 0) {
+      lines.push(`    users:`);
+      for (const u of l.users) {
+        lines.push(`      - username: ${yamlQuote(u.username)}`);
+        lines.push(`        password: ${yamlQuote(u.password)}`);
+      }
+    }
+  }
+  lines.push('');
+  return lines;
+}
+
+function renderRegionGroupsSection(regionGroups) {
+  if (!Array.isArray(regionGroups) || regionGroups.length === 0) {
+    return [];
+  }
+  const lines = [];
+  for (const g of regionGroups) {
+    const members = Array.isArray(g.proxies) && g.proxies.length > 0 ? g.proxies : [GROUP_CF_PRE];
+    lines.push(`  - name: ${yamlQuote(scrub(g.name, 120))}`);
+    lines.push(`    type: url-test`);
+    lines.push(`    url: http://www.gstatic.com/generate_204`);
+    lines.push(`    interval: 300`);
+    lines.push(`    tolerance: 150`);
+    lines.push(`    timeout: 8000`);
+    lines.push(`    lazy: true`);
+    lines.push(`    proxies:`);
+    for (const m of members) {
+      lines.push(`      - ${yamlQuote(m)}`);
+    }
+  }
+  return lines;
+}
+
 /**
  * Build complete Mihomo (Clash Meta) fusion subscription YAML.
  */
@@ -312,6 +557,7 @@ export function buildFusionMihomoYaml({ cfpilotProxies = [], vgNodes = [], vgMet
 
   const vgBlocks = [];
   const vgNames = [];
+  const validVgNodes = [];
 
   for (const node of Array.isArray(vgNodes) ? vgNodes : []) {
     // Hard runtime guard: TCP OpenVPN only, never UDP
@@ -322,23 +568,30 @@ export function buildFusionMihomoYaml({ cfpilotProxies = [], vgNodes = [], vgMet
       usedNames.delete(name);
       continue;
     }
+    validVgNodes.push(node);
     vgNames.push(name);
     vgBlocks.push(block);
   }
 
+  const plan = buildAdsPowerPlan({ cfpilotProxies, vgNodes: validVgNodes, opts });
+  const regionGroupNames = plan.enabled ? plan.regionGroups.map((g) => g.name) : [];
+
   const cfGroupMembers = cfpilotNames.length > 0 ? cfpilotNames : ['DIRECT'];
   const vgAutoMembers = vgNames.length > 0 ? vgNames : [GROUP_CF_PRE];
-  const selectMembers = [GROUP_VG_AUTO, GROUP_CF_PRE, ...vgNames, 'DIRECT'];
+  const selectMembers = [GROUP_VG_AUTO, GROUP_CF_PRE, ...regionGroupNames, ...vgNames, 'DIRECT'];
 
   const allProxyBlocks = [...cfpilotBlocks, ...vgBlocks];
   const tier = scrub(vgMeta?.degradeTier || 'none', 32);
   const ccFilter = scrub(opts?.cc || 'ALL', 12) || 'ALL';
+  const allowLan = plan.enabled && plan.lan ? 'true' : 'false';
+  const listenersLines = renderListenersSection(plan);
+  const regionGroupLines = plan.enabled ? renderRegionGroupsSection(plan.regionGroups) : [];
 
   const out = [
     `# CFPilot + VPNGate Fusion Mihomo Configuration`,
     `# cfpilot=${cfpilotNames.length} vpngate_tcp=${vgNames.length} cc=${ccFilter} tier=${tier}`,
     `mixed-port: 7890`,
-    `allow-lan: false`,
+    `allow-lan: ${allowLan}`,
     `bind-address: "*"`,
     `mode: rule`,
     `log-level: info`,
@@ -408,6 +661,7 @@ export function buildFusionMihomoYaml({ cfpilotProxies = [], vgNodes = [], vgMet
     `    QUIC:`,
     `      ports: [443, 8443]`,
     ``,
+    ...listenersLines,
     `proxies:`,
     ...(allProxyBlocks.length > 0 ? allProxyBlocks : [`  []`]),
     ``,
@@ -434,6 +688,7 @@ export function buildFusionMihomoYaml({ cfpilotProxies = [], vgNodes = [], vgMet
     `    lazy: true`,
     `    proxies:`,
     ...cfGroupMembers.map((m) => `      - ${yamlQuote(m)}`),
+    ...regionGroupLines,
     ``,
     `rules:`,
     `  - DOMAIN-SUFFIX,local,DIRECT`,

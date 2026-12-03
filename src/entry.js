@@ -1,6 +1,7 @@
 import { fetchAndParseCfpilot, fetchCleanTcpVpngate } from './upstream.js';
 import {
   buildFusionMihomoYaml,
+  buildAdsPowerPlan,
   formatVgNodeName,
   COUNTRY_CN,
   flagEmoji,
@@ -77,6 +78,12 @@ function sanitizeErrorMessage(err, secrets = []) {
   return msg || 'Upstream request failed';
 }
 
+function sanitizeCredential(value, maxLen) {
+  return String(value == null ? '' : value)
+    .replace(/[\x00-\x1f\x7f\s:@]/g, '')
+    .slice(0, maxLen);
+}
+
 function parseQueryOptions(url) {
   const q = url.searchParams;
   const rawCc = (q.get('cc') || '').trim().toUpperCase();
@@ -90,7 +97,31 @@ function parseQueryOptions(url) {
   const sort = ['clean', 'score', 'speed', 'ping'].includes(sortRaw) ? sortRaw : 'clean';
   const refresh = q.get('refresh') === '1' || q.get('refresh') === 'true';
 
-  return { cc, n, clean, maxRisk, minSpeed, sort, refresh };
+  const adspowerRaw = (q.get('adspower') || '').trim().toLowerCase();
+  const adspower = adspowerRaw === '1' || adspowerRaw === 'true';
+  const apmodeRaw = (q.get('apmode') || '').trim().toLowerCase();
+  const apmode = apmodeRaw === 'node' ? 'node' : 'region';
+  const port = clampInt(q.get('port'), 1024, 64900, 42000);
+  const lanRaw = (q.get('lan') || '').trim().toLowerCase();
+  const lan = lanRaw === '1' || lanRaw === 'true';
+  const apuser = sanitizeCredential(q.get('apuser'), 40);
+  const appass = sanitizeCredential(q.get('appass'), 64);
+
+  return {
+    cc,
+    n,
+    clean,
+    maxRisk,
+    minSpeed,
+    sort,
+    refresh,
+    adspower,
+    apmode,
+    port,
+    lan,
+    apuser,
+    appass,
+  };
 }
 
 function jsonResponse(payload, status = 200) {
@@ -114,7 +145,10 @@ function buildPreviewNodes(cfpilotProxies, vgNodes) {
     'REJECT',
   ]);
   for (const p of Array.isArray(cfpilotProxies) ? cfpilotProxies : []) {
-    if (p?.name) usedNames.add(scrub(p.name, 120));
+    if (!p || !p.name) continue;
+    if (String(p.type || '').toLowerCase() === 'openvpn') continue;
+    const cleanName = scrub(p.name, 120);
+    if (cleanName) usedNames.add(cleanName);
   }
 
   const out = [];
@@ -299,7 +333,18 @@ export default {
     const queryCf = (url.searchParams.get('cf') || '').trim();
     const envCf = env?.CFPILOT_SUB_URL ? String(env.CFPILOT_SUB_URL).trim() : '';
     const rawCf = queryCf || envCf;
-    const secrets = [envCf, env?.ACCESS_TOKEN, queryCf, extractRequestToken(request, url)];
+    const rawApUser = url.searchParams.get('apuser') || '';
+    const rawApPass = url.searchParams.get('appass') || '';
+    const secrets = [
+      envCf,
+      env?.ACCESS_TOKEN,
+      queryCf,
+      extractRequestToken(request, url),
+      rawApUser,
+      rawApPass,
+      opts.apuser,
+      opts.appass,
+    ];
 
     if (isSubRoute && !rawCf) {
       return new Response(
@@ -325,11 +370,21 @@ export default {
 
       if (isPreviewRoute) {
         const nodes = buildPreviewNodes(cfpilotProxies, vgNodes);
+        const plan = buildAdsPowerPlan({ cfpilotProxies, vgNodes, opts });
         return jsonResponse({
           ok: true,
           cfpilotCount: cfpilotProxies.length,
           vgMeta,
           nodes,
+          adspower: {
+            enabled: plan.enabled,
+            mode: plan.mode,
+            basePort: plan.basePort,
+            listen: plan.listen,
+            lan: plan.lan,
+            hasAuth: plan.hasAuth,
+            entries: plan.entries,
+          },
         });
       }
 

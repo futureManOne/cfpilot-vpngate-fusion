@@ -505,6 +505,80 @@ function renderStyles() {
     border-color: rgba(56, 189, 248, 0.32);
   }
   .btn-accent:hover:not(:disabled) { background: rgba(56, 189, 248, 0.22); }
+  .btn-sm {
+    height: 30px;
+    padding: 0 11px;
+    font-size: 12px;
+    border-radius: 7px;
+  }
+
+  .ap-box {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+  .ap-options {
+    margin-top: 12px;
+  }
+  .ap-options.is-hidden,
+  .ap-lan-row.is-hidden,
+  .is-hidden {
+    display: none;
+  }
+  .ap-grid {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr 1fr;
+    gap: 12px;
+    align-items: end;
+  }
+  .ap-lan-row {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 10px;
+    background: rgba(7, 9, 13, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  .ap-lan-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .ap-auth-note {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .ap-auth-note.warn {
+    color: #fbbf24;
+  }
+  .guide-box {
+    margin: 0 0 14px;
+    padding: 11px 14px;
+    border-radius: 9px;
+    background: rgba(16, 185, 129, 0.06);
+    border: 1px solid rgba(16, 185, 129, 0.2);
+    font-size: 12px;
+    color: #d1fae5;
+    line-height: 1.65;
+  }
+  .guide-title {
+    font-weight: 600;
+    color: #6ee7b7;
+    margin-bottom: 4px;
+  }
+  .guide-list {
+    margin: 0;
+    padding-left: 18px;
+  }
+  .ap-table {
+    min-width: 680px;
+  }
+  .ap-endpoint {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 
   .preview-bar {
     display: flex;
@@ -612,6 +686,7 @@ function renderStyles() {
   @media (max-width: 820px) {
     .banner-grid { grid-template-columns: 1fr; }
     .options-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ap-grid, .ap-lan-grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 560px) {
     .field-grid, .options-grid { grid-template-columns: 1fr; }
@@ -642,6 +717,20 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
   const countInput = $('count-input');
   const sortSelect = $('sort-select');
   const minSpeedInput = $('min-input');
+  const apToggle = $('adspower-toggle');
+  const apOptionsEl = $('adspower-options');
+  const apModeSelect = $('apmode-select');
+  const apPortInput = $('apport-input');
+  const apLanToggle = $('aplan-toggle');
+  const apLanRow = $('adspower-lan-row');
+  const apHostInput = $('aphost-input');
+  const apUserInput = $('apuser-input');
+  const apPassInput = $('appass-input');
+  const apAuthHint = $('apauth-hint');
+  const adspowerBadge = $('adspower-badge');
+  const copyApAdsPowerBtn = $('copy-ap-adspower');
+  const copyApSocks5Btn = $('copy-ap-socks5');
+  const adspowerResult = $('adspower-result');
   const subUrlBox = $('sub-url-box');
   const urlWarn = $('url-warn');
   const copyBtn = $('copy-btn');
@@ -653,6 +742,7 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
 
   let currentCc = '';
   let toastTimer = null;
+  let lastAdsPowerData = null;
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -685,6 +775,73 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
 
   bindEyeToggle('cf-eye', cfInput);
   bindEyeToggle('token-eye', tokenInput);
+  bindEyeToggle('appass-eye', apPassInput);
+
+  function cleanAuthField(raw, maxLen) {
+    return String(raw || '')
+      .trim()
+      .replace(/[\\x00-\\x1f\\x7f\\s:@]/g, '')
+      .slice(0, maxLen);
+  }
+
+  function getAdsPowerAuth() {
+    const enabled = Boolean(apToggle && apToggle.checked && apLanToggle && apLanToggle.checked);
+    const user = apUserInput ? cleanAuthField(apUserInput.value, 40) : '';
+    const pass = apPassInput ? cleanAuthField(apPassInput.value, 64) : '';
+    return {
+      user,
+      pass,
+      partial: enabled && ((user && !pass) || (!user && pass)),
+      active: Boolean(enabled && user && pass),
+    };
+  }
+
+  function getClientDisplayHost() {
+    if (!apLanToggle || !apLanToggle.checked) return '127.0.0.1';
+    const raw = apHostInput ? apHostInput.value.trim() : '';
+    if (!raw) return '127.0.0.1';
+    if (/^[A-Za-z0-9._-]+$/.test(raw) || /^\\[[0-9A-Fa-f:]+\\]$/.test(raw)) {
+      return raw;
+    }
+    if (raw.indexOf(':') !== -1 && /^[0-9A-Fa-f:]+$/.test(raw)) {
+      return '[' + raw + ']';
+    }
+    return '127.0.0.1';
+  }
+
+  function getClampedApPort() {
+    const rawPort = apPortInput ? apPortInput.value.trim() : '';
+    const parsedPort = parseInt(rawPort || '42000', 10);
+    return Number.isFinite(parsedPort) ? Math.min(64900, Math.max(1024, parsedPort)) : 42000;
+  }
+
+  function syncAdsPowerControls() {
+    const apEnabled = Boolean(apToggle && apToggle.checked);
+    const lanEnabled = Boolean(apEnabled && apLanToggle && apLanToggle.checked);
+
+    if (apOptionsEl) apOptionsEl.classList.toggle('is-hidden', !apEnabled);
+    if (apLanRow) apLanRow.classList.toggle('is-hidden', !lanEnabled);
+
+    if (apModeSelect) apModeSelect.disabled = !apEnabled;
+    if (apPortInput) apPortInput.disabled = !apEnabled;
+    if (apLanToggle) apLanToggle.disabled = !apEnabled;
+    if (apHostInput) apHostInput.disabled = !lanEnabled;
+    if (apUserInput) apUserInput.disabled = !lanEnabled;
+    if (apPassInput) apPassInput.disabled = !lanEnabled;
+    const apPassEye = $('appass-eye');
+    if (apPassEye) apPassEye.disabled = !lanEnabled;
+
+    if (apAuthHint) {
+      const auth = getAdsPowerAuth();
+      if (auth.partial) {
+        apAuthHint.textContent = '注意：仅填写用户名或密码其中一项时不会启用认证，需同时填写两项才会在订阅中生效。';
+        apAuthHint.classList.add('warn');
+      } else {
+        apAuthHint.textContent = '提示：局域网 IP 仅用于下方代理清单展示与批量复制，绝不会发送至后端；用户名与密码需同时填写（自动去除空格、: 与 @）。';
+        apAuthHint.classList.remove('warn');
+      }
+    }
+  }
 
   function setActiveCountry(code) {
     const norm = String(code || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
@@ -757,6 +914,22 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
       if (tk) p.set('token', tk);
     }
 
+    if (apToggle && apToggle.checked) {
+      p.set('adspower', '1');
+      const apMode = apModeSelect && apModeSelect.value === 'node' ? 'node' : 'region';
+      p.set('apmode', apMode);
+      p.set('port', String(getClampedApPort()));
+
+      if (apLanToggle && apLanToggle.checked) {
+        p.set('lan', '1');
+        const auth = getAdsPowerAuth();
+        if (auth.active) {
+          p.set('apuser', auth.user);
+          p.set('appass', auth.pass);
+        }
+      }
+    }
+
     if (extra.refresh) p.set('refresh', '1');
     return p;
   }
@@ -791,13 +964,30 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
   }
 
   function updateLinks() {
+    syncAdsPowerControls();
     const subUrl = buildSubUrl();
     subUrlBox.textContent = subUrl;
     clashBtn.href = 'clash://install-config?url=' + encodeURIComponent(subUrl);
     validateRequirements();
+    renderAdsPowerSection();
   }
 
-  [cfInput, tokenInput, cleanToggle, maxRiskInput, countInput, sortSelect, minSpeedInput].forEach((el) => {
+  [
+    cfInput,
+    tokenInput,
+    cleanToggle,
+    maxRiskInput,
+    countInput,
+    sortSelect,
+    minSpeedInput,
+    apToggle,
+    apModeSelect,
+    apPortInput,
+    apLanToggle,
+    apHostInput,
+    apUserInput,
+    apPassInput,
+  ].forEach((el) => {
     if (!el) return;
     el.addEventListener('input', updateLinks);
     el.addEventListener('change', updateLinks);
@@ -939,6 +1129,174 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
     previewResult.innerHTML = html;
   }
 
+  function formatAdsPowerLine(entry) {
+    const host = getClientDisplayHost();
+    const port = Number(entry && entry.port);
+    const auth = getAdsPowerAuth();
+    if (auth.active) {
+      return host + ':' + port + ':' + auth.user + ':' + auth.pass;
+    }
+    return host + ':' + port;
+  }
+
+  function formatSocks5Line(entry) {
+    const host = getClientDisplayHost();
+    const port = Number(entry && entry.port);
+    const auth = getAdsPowerAuth();
+    if (auth.active) {
+      return 'socks5://' + encodeURIComponent(auth.user) + ':' + encodeURIComponent(auth.pass) + '@' + host + ':' + port;
+    }
+    return 'socks5://' + host + ':' + port;
+  }
+
+  function setApCopyDisabled(disabled) {
+    if (copyApAdsPowerBtn) copyApAdsPowerBtn.disabled = disabled;
+    if (copyApSocks5Btn) copyApSocks5Btn.disabled = disabled;
+  }
+
+  function renderAdsPowerSection() {
+    if (!adspowerResult || !adspowerBadge) return;
+    const toggleOn = !apToggle || apToggle.checked;
+
+    if (!toggleOn) {
+      adspowerBadge.className = 'badge badge-muted';
+      adspowerBadge.textContent = '已关闭';
+      setApCopyDisabled(true);
+      adspowerResult.innerHTML = '<div class="empty-state">已关闭 AdsPower 多端口监听；如需生成端口配置，请开启上方「AdsPower 多窗口独立端口」开关并拉取实时节点预览。</div>';
+      return;
+    }
+
+    if (!lastAdsPowerData) {
+      adspowerBadge.className = 'badge badge-muted';
+      adspowerBadge.textContent = '未拉取';
+      setApCopyDisabled(true);
+      adspowerResult.innerHTML = '<div class="empty-state">点击下方「拉取实时节点预览」后，将自动生成 AdsPower 独立端口配置清单。</div>';
+      return;
+    }
+
+    if (!lastAdsPowerData.enabled) {
+      adspowerBadge.className = 'badge badge-muted';
+      adspowerBadge.textContent = '已关闭';
+      setApCopyDisabled(true);
+      adspowerResult.innerHTML = '<div class="empty-state">上次预览未启用 AdsPower 多端口监听；请重新点击「拉取实时节点预览」获取端口清单。</div>';
+      return;
+    }
+
+    const entries = Array.isArray(lastAdsPowerData.entries) ? lastAdsPowerData.entries : [];
+    if (entries.length === 0) {
+      adspowerBadge.className = 'badge badge-amber';
+      adspowerBadge.textContent = '共 0 个独立端口';
+      setApCopyDisabled(true);
+      adspowerResult.innerHTML = '<div class="empty-state">当前筛选条件下暂无可分配端口的节点，请放宽国家或速度条件后重试。</div>';
+      return;
+    }
+
+    adspowerBadge.className = 'badge badge-emerald';
+    adspowerBadge.textContent = '共 ' + entries.length + ' 个独立端口';
+    setApCopyDisabled(false);
+
+    const host = getClientDisplayHost();
+    const auth = getAdsPowerAuth();
+    const needsAuth = Boolean(lastAdsPowerData.hasAuth || auth.active);
+    const modeText = lastAdsPowerData.mode === 'node' ? '按单节点独立 IP' : '按地区动态优选';
+    const listenText = lastAdsPowerData.listen || (lastAdsPowerData.lan ? '0.0.0.0' : '127.0.0.1');
+
+    let html = '<div class="meta-row">';
+    html += '<span>分端口模式：<strong class="mono">' + esc(modeText) + '</strong></span>';
+    html += '<span>Mihomo 监听：<strong class="mono">' + esc(listenText) + '</strong></span>';
+    html += '<span>复制主机：<strong class="mono">' + esc(host) + '</strong></span>';
+    html += needsAuth
+      ? '<span class="badge badge-amber">已启用账密认证</span>'
+      : '<span class="badge badge-emerald">免密直连</span>';
+    html += '</div>';
+
+    const rows = entries.map((entry, idx) => {
+      const flag = esc(entry.flag || '🌐');
+      const label = esc(entry.label || '独立端口');
+      const proxyTarget = esc(entry.proxy || '');
+      const port = Number.isFinite(Number(entry.port)) ? Number(entry.port) : 0;
+      const endpoint = esc(host + ':' + port);
+      const nodeCount = Number.isFinite(Number(entry.nodeCount)) ? Number(entry.nodeCount) : 0;
+      const countCls = nodeCount > 0 ? 'badge-emerald' : 'badge-muted';
+      const authHint = needsAuth ? ' <span class="badge badge-amber">(需账密)</span>' : '';
+
+      return '<tr>' +
+        '<td><div>' + flag + ' <strong>' + label + '</strong></div>' +
+        (proxyTarget ? '<div class="hint mono">目标：' + proxyTarget + '</div>' : '') + '</td>' +
+        '<td><span class="badge badge-cyan mono">Socks5 / HTTP (mixed)</span></td>' +
+        '<td><div class="ap-endpoint"><code class="mono">' + endpoint + '</code>' + authHint + '</div></td>' +
+        '<td><span class="badge ' + countCls + ' mono">' + esc(nodeCount) + ' 个</span></td>' +
+        '<td><button type="button" class="btn btn-sm ap-row-copy" data-ap-idx="' + idx + '">复制</button></td>' +
+        '</tr>';
+    }).join('');
+
+    html += '<div class="table-wrap"><table class="ap-table"><thead><tr>' +
+      '<th>端口用途 / 地区</th><th>代理协议</th><th>代理端点</th><th>可用节点数</th><th>操作</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+    adspowerResult.innerHTML = html;
+  }
+
+  if (copyApAdsPowerBtn) {
+    copyApAdsPowerBtn.addEventListener('click', async () => {
+      const entries = lastAdsPowerData && lastAdsPowerData.enabled && Array.isArray(lastAdsPowerData.entries)
+        ? lastAdsPowerData.entries
+        : [];
+      if (entries.length === 0) {
+        showToast('暂无可复制的 AdsPower 端口配置');
+        return;
+      }
+      const lines = entries.map(formatAdsPowerLine).join('\\n');
+      try {
+        await copyText(lines);
+        showToast('已批量复制 ' + entries.length + ' 条 AdsPower 格式代理');
+      } catch {
+        showToast('复制失败，请检查浏览器剪贴板权限');
+      }
+    });
+  }
+
+  if (copyApSocks5Btn) {
+    copyApSocks5Btn.addEventListener('click', async () => {
+      const entries = lastAdsPowerData && lastAdsPowerData.enabled && Array.isArray(lastAdsPowerData.entries)
+        ? lastAdsPowerData.entries
+        : [];
+      if (entries.length === 0) {
+        showToast('暂无可复制的 socks5:// 代理');
+        return;
+      }
+      const lines = entries.map(formatSocks5Line).join('\\n');
+      try {
+        await copyText(lines);
+        showToast('已批量复制 ' + entries.length + ' 条 socks5:// 格式代理');
+      } catch {
+        showToast('复制失败，请检查浏览器剪贴板权限');
+      }
+    });
+  }
+
+  if (adspowerResult) {
+    adspowerResult.addEventListener('click', async (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.ap-row-copy') : null;
+      if (!btn) return;
+      const idx = parseInt(btn.getAttribute('data-ap-idx') || '-1', 10);
+      const entries = lastAdsPowerData && lastAdsPowerData.enabled && Array.isArray(lastAdsPowerData.entries)
+        ? lastAdsPowerData.entries
+        : [];
+      const entry = entries[idx];
+      if (!entry) return;
+      const text = formatAdsPowerLine(entry);
+      const host = getClientDisplayHost();
+      const auth = getAdsPowerAuth();
+      try {
+        await copyText(text);
+        showToast('已复制 ' + host + ':' + entry.port + (auth.active ? '（含账密）' : ''));
+      } catch {
+        showToast('复制失败，请检查浏览器剪贴板权限');
+      }
+    });
+  }
+
   async function runPreview(forceRefresh) {
     const check = validateRequirements();
     if (!check.ok) {
@@ -968,6 +1326,8 @@ function renderClientScript({ hasDefaultCfpilot, hasAccessToken, origin }) {
       if (!res.ok) {
         throw new Error(payload && payload.error ? payload.error : ('请求失败 (HTTP ' + res.status + ')'));
       }
+      lastAdsPowerData = payload && payload.adspower ? payload.adspower : { enabled: false, entries: [] };
+      renderAdsPowerSection();
       renderPreviewData(payload);
       showToast(forceRefresh ? '已强制刷新上游节点预览' : '节点预览已更新');
     } catch (err) {
@@ -1109,6 +1469,66 @@ export function renderHomePage({
           </select>
         </div>
       </div>
+
+      <div class="ap-box">
+        <label class="switch-card" for="adspower-toggle">
+          <span class="switch-label">AdsPower 多窗口独立端口（Mihomo listeners）</span>
+          <span class="switch">
+            <input id="adspower-toggle" type="checkbox" checked />
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div id="adspower-options" class="ap-options">
+          <div class="tip-line">💡 多国端口提示：将上方「落地国家」选为「全部国家」并把「节点数量」调到 15–25，可一次拿到多个国家独立端口。</div>
+
+          <div class="ap-grid">
+            <div class="field">
+              <label for="apmode-select"><span>分端口模式</span></label>
+              <select id="apmode-select">
+                <option value="region" selected>按地区分端口（推荐 · 动态家宽自动优选）</option>
+                <option value="node">按单节点分端口（一窗口一独立 IP）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="apport-input"><span>起始监听端口 (1024-64900)</span></label>
+              <input id="apport-input" type="number" min="1024" max="64900" step="1" value="42000" />
+            </div>
+
+            <label class="switch-card" for="aplan-toggle">
+              <span class="switch-label">局域网共享 (lan)</span>
+              <span class="switch">
+                <input id="aplan-toggle" type="checkbox" />
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>
+
+          <div id="adspower-lan-row" class="ap-lan-row is-hidden">
+            <div class="ap-lan-grid">
+              <div class="field">
+                <label for="aphost-input"><span>局域网主机 IP（仅客户端展示/复制）</span></label>
+                <input id="aphost-input" type="text" autocomplete="off" spellcheck="false" placeholder="如 192.168.1.100（留空用 127.0.0.1）" />
+              </div>
+
+              <div class="field">
+                <label for="apuser-input"><span>认证用户名 (apuser · 可选)</span></label>
+                <input id="apuser-input" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="可选 · 需与密码同时填写" />
+              </div>
+
+              <div class="field">
+                <label for="appass-input"><span>认证密码 (appass · 可选)</span></label>
+                <div class="input-wrap has-eye">
+                  <input id="appass-input" type="password" maxlength="64" autocomplete="off" spellcheck="false" placeholder="可选 · 与用户名同时填写" />
+                  <button type="button" id="appass-eye" class="eye-btn" aria-label="显示或隐藏代理密码" aria-pressed="false">${renderEyeIcon()}</button>
+                </div>
+              </div>
+            </div>
+            <div id="apauth-hint" class="ap-auth-note">提示：局域网 IP 仅用于下方代理清单展示与批量复制，绝不会发送至后端；用户名与密码需同时填写（自动去除空格、: 与 @）。</div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="card" aria-label="订阅生成与客户端导入">
@@ -1121,6 +1541,30 @@ export function renderHomePage({
       <div class="actions">
         <button type="button" id="copy-btn" class="btn btn-primary">一键复制链接</button>
         <a id="clash-btn" class="btn btn-accent" href="#">一键导入 Clash Verge / Mihomo</a>
+      </div>
+    </section>
+
+    <section id="adspower-card" class="card" aria-label="AdsPower 代理配置清单">
+      <div class="preview-bar">
+        <h2 class="card-title" style="margin:0;">
+          <span>AdsPower 代理配置清单</span>
+          <span id="adspower-badge" class="badge badge-muted">未拉取</span>
+        </h2>
+        <div class="preview-btns">
+          <button type="button" id="copy-ap-adspower" class="btn btn-primary" disabled>批量复制（AdsPower 格式）</button>
+          <button type="button" id="copy-ap-socks5" class="btn btn-accent" disabled>批量复制（socks5:// 格式）</button>
+        </div>
+      </div>
+      <div class="guide-box">
+        <div class="guide-title">AdsPower 三步接入指南</div>
+        <ol class="guide-list">
+          <li>Clash Verge Rev 只需在后台开着（无需开系统代理或 TUN）；</li>
+          <li>AdsPower「代理类型」选 <span class="mono">Socks5</span>（或 <span class="mono">HTTP</span>），填入下方主机与端口（同机账密留空）；</li>
+          <li>下方 WebRTC 建议选「替换」或「禁用」，切换 IP 时在 Clash Verge 点「更新订阅」即可。</li>
+        </ol>
+      </div>
+      <div id="adspower-result">
+        <div class="empty-state">点击下方「拉取实时节点预览」后，将自动生成 AdsPower 独立端口配置清单。</div>
       </div>
     </section>
 
